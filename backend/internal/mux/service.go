@@ -22,15 +22,16 @@ import (
 )
 
 const (
-	SessionFormat  = "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_windows}"
-	PaneFormat     = "#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_start_command}\t#{pane_dead}"
-	ViewportFormat = "#{history_size}\t#{pane_height}\t#{pane_width}"
-	markdownLimit  = 2 * 1024 * 1024
-	minColumns     = 40
-	maxColumns     = 300
-	minRows        = 10
-	maxRows        = 120
-	accessReadExec = 5
+	SessionFormat    = "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_windows}"
+	PaneFormat       = "#{session_name}\t#{window_id}\t#{pane_id}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_start_command}\t#{pane_dead}"
+	ViewportFormat   = "#{history_size}\t#{pane_height}\t#{pane_width}"
+	markdownLimit    = 2 * 1024 * 1024
+	paneHistoryLimit = 8 * 1024 * 1024
+	minColumns       = 40
+	maxColumns       = 300
+	minRows          = 10
+	maxRows          = 120
+	accessReadExec   = 5
 )
 
 var noTmuxServerPattern = regexp.MustCompile(`(?i)no server running|failed to connect to server|error connecting to .*tmux|no such file or directory.*tmux-[^/\\\s]+`)
@@ -79,6 +80,15 @@ type Snapshot struct {
 	PaneWidth    int    `json:"paneWidth"`
 	AtBottom     bool   `json:"atBottom"`
 	CapturedAt   string `json:"capturedAt"`
+}
+
+type PaneHistory struct {
+	Target      string `json:"target"`
+	Content     string `json:"content"`
+	HistorySize int    `json:"historySize"`
+	PaneHeight  int    `json:"paneHeight"`
+	PaneWidth   int    `json:"paneWidth"`
+	CapturedAt  string `json:"capturedAt"`
 }
 
 type queueEntry struct {
@@ -642,6 +652,35 @@ func (s *Service) CaptureSnapshot(ctx context.Context, target string, offset int
 		return Snapshot{}, publicCommandFailure(err)
 	}
 	return Snapshot{Target: session.Name, Content: captured.Stdout, History: history || scrollOffset > 0, ScrollOffset: scrollOffset, HistorySize: historySize, PaneHeight: paneHeight, PaneWidth: paneWidth, AtBottom: scrollOffset == 0, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano)}, nil
+}
+
+func (s *Service) CaptureHistory(ctx context.Context, target string) (PaneHistory, error) {
+	session, err := s.requireSession(ctx, target, true)
+	if err != nil {
+		return PaneHistory{}, err
+	}
+	metadata, err := s.run(ctx, []string{"display-message", "-p", "-t", *session.PaneID, ViewportFormat}, command.Options{})
+	if err != nil {
+		return PaneHistory{}, publicCommandFailure(err)
+	}
+	historySize, paneHeight, paneWidth, err := parseViewport(metadata.Stdout)
+	if err != nil {
+		return PaneHistory{}, err
+	}
+	args := []string{"capture-pane", "-p"}
+	if historySize > 0 {
+		args = append(args, "-S", strconv.Itoa(-historySize), "-E", strconv.Itoa(paneHeight-1))
+	}
+	args = append(args, "-t", *session.PaneID)
+	captured, err := s.run(ctx, args, command.Options{MaxOutputBytes: paneHistoryLimit})
+	if err != nil {
+		return PaneHistory{}, publicCommandFailure(err)
+	}
+	return PaneHistory{
+		Target: session.Name, Content: captured.Stdout, HistorySize: historySize,
+		PaneHeight: paneHeight, PaneWidth: paneWidth,
+		CapturedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}, nil
 }
 
 func validateDimension(value, minimum, maximum int, name string) error {

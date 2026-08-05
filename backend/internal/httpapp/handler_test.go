@@ -2,6 +2,7 @@ package httpapp
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -359,5 +360,48 @@ func TestSnapshotHandlerParsesOffsetAndLegacyScrollback(t *testing.T) {
 	}
 	if len(runner.Calls()) != 4 {
 		t.Errorf("invalid offsets invoked tmux; calls = %d, want 4", len(runner.Calls()))
+	}
+}
+
+func TestHistoryHandlerReturnsCompressedFullPane(t *testing.T) {
+	runner := &handlerRunner{t: t, outcomes: []handlerRunnerOutcome{
+		handlerSuccess("codex-test\t1785230000\t0\t1\n"),
+		handlerSuccess("codex-test\t@1\t%7\t/tmp/project\tnode\tcodex\t0\n"),
+		handlerSuccess("3\t2\t80\n"),
+		handlerSuccess("old-1\nold-2\nold-3\nlive-1\nlive-2\n"),
+	}}
+	handler := New(Options{Service: newHandlerService(t, runner), BodyLimitBytes: 1024})
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/api/tmux/sessions/codex-test/history", nil)
+	request.Header.Set("Accept-Encoding", "gzip")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK || response.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("response = %d, encoding = %q, body = %s", response.Code, response.Header().Get("Content-Encoding"), response.Body.String())
+	}
+	if !strings.Contains(response.Header().Get("Vary"), "Accept-Encoding") {
+		t.Errorf("Vary = %q", response.Header().Get("Vary"))
+	}
+	reader, err := gzip.NewReader(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var history mux.PaneHistory
+	if err := json.Unmarshal(decoded, &history); err != nil {
+		t.Fatal(err)
+	}
+	if history.Target != "codex-test" || history.HistorySize != 3 || history.PaneHeight != 2 || history.Content != "old-1\nold-2\nold-3\nlive-1\nlive-2\n" {
+		t.Errorf("history = %#v", history)
+	}
+	wantCapture := []string{"capture-pane", "-p", "-S", "-3", "-E", "1", "-t", "%7"}
+	if calls := runner.Calls(); len(calls) != 4 || !reflect.DeepEqual(calls[3].args, wantCapture) {
+		t.Fatalf("runner calls = %#v, want final argv %q", calls, wantCapture)
 	}
 }

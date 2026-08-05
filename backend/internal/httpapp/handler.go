@@ -1,6 +1,8 @@
 package httpapp
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +56,56 @@ func jsonResponse(response http.ResponseWriter, status int, value any) {
 		return
 	}
 	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	response.WriteHeader(status)
+	_, _ = response.Write(body)
+}
+
+func acceptsGzip(value string) bool {
+	for _, item := range strings.Split(value, ",") {
+		parts := strings.Split(item, ";")
+		if !strings.EqualFold(strings.TrimSpace(parts[0]), "gzip") && strings.TrimSpace(parts[0]) != "*" {
+			continue
+		}
+		quality := 1.0
+		for _, parameter := range parts[1:] {
+			name, raw, found := strings.Cut(strings.TrimSpace(parameter), "=")
+			if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+			if err != nil {
+				quality = 0
+			} else {
+				quality = parsed
+			}
+		}
+		if quality > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func jsonResponseCompressed(response http.ResponseWriter, request *http.Request, status int, value any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		http.Error(response, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Add("Vary", "Accept-Encoding")
+	if acceptsGzip(request.Header.Get("Accept-Encoding")) {
+		var buffer bytes.Buffer
+		writer := gzip.NewWriter(&buffer)
+		if _, err = writer.Write(body); err == nil {
+			err = writer.Close()
+		}
+		if err == nil && buffer.Len() < len(body) {
+			body = buffer.Bytes()
+			response.Header().Set("Content-Encoding", "gzip")
+		}
+	}
 	response.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	response.WriteHeader(status)
 	_, _ = response.Write(body)
@@ -368,6 +420,13 @@ func (h *Handler) handleAPI(response http.ResponseWriter, request *http.Request)
 	}
 
 	switch {
+	case request.Method == http.MethodGet && action == "history":
+		history, err := h.service.CaptureHistory(ctx, target)
+		if err != nil {
+			return err
+		}
+		jsonResponseCompressed(response, request, 200, history)
+		return nil
 	case request.Method == http.MethodGet && action == "snapshot":
 		history, err := boolQuery(request.URL.Query(), "history")
 		if err != nil {

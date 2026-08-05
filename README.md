@@ -115,7 +115,8 @@ Go 服务启动时读取当前工作目录中的 `.env`；已经存在的进程�
 - 该服务必须运行在拥有目标 tmux server 的本机用户环境中。
 - 需要读写终端的操作只支持恰好包含一个 pane 的 session。
 - 终端采用 HTTP 快照轮询，不是 PTY 字节流；页面可见时约每 500ms 更新一次。
-- 每次 snapshot 只返回一屏，历史容量仍受 pane 创建时的 tmux `history-limit` 约束。
+- 首次选择 pane 时会以 gzip 获取一次完整 scrollback 并缓存在浏览器内存中；翻页在本地完成，实时 snapshot 仍只返回一屏。
+- 浏览器最多缓存最近 8 个 pane；历史容量仍受 pane 创建时的 tmux `history-limit` 约束，刷新页面后会重新获取。
 - tmux session 删除后，其 scrollback 会一并消失；Codex 对话恢复由 `codex resume` 负责。
 
 技术细节见 [dev_docs/technical-design.md](dev_docs/technical-design.md)。

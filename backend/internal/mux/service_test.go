@@ -437,6 +437,35 @@ func TestCaptureSnapshotAtBottomUsesLivePaneArgv(t *testing.T) {
 	}
 }
 
+func TestCaptureHistoryReadsTheWholePaneBuffer(t *testing.T) {
+	runner := newScriptedRunner(t,
+		successful(sessionRows(sessionRow("codex-test"))),
+		successful(sessionRows(paneRow("codex-test", "@1", "%7", "/tmp/project", "node", "codex", false))),
+		successful("125\t24\t80\n"),
+		successful("oldest\nlatest\nlive\n"),
+	)
+	service := newTestService(t, runner, nil)
+
+	history, err := service.CaptureHistory(context.Background(), "codex-test")
+	if err != nil {
+		t.Fatalf("CaptureHistory() error = %v", err)
+	}
+	if history.Target != "codex-test" || history.Content != "oldest\nlatest\nlive\n" || history.HistorySize != 125 || history.PaneHeight != 24 || history.PaneWidth != 80 {
+		t.Errorf("history = %#v", history)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, history.CapturedAt); err != nil {
+		t.Errorf("CapturedAt = %q: %v", history.CapturedAt, err)
+	}
+	wantCapture := []string{"capture-pane", "-p", "-S", "-125", "-E", "23", "-t", "%7"}
+	calls := runner.Calls()
+	if len(calls) != 4 || !reflect.DeepEqual(calls[3].args, wantCapture) {
+		t.Fatalf("runner calls = %#v, want final argv %q", calls, wantCapture)
+	}
+	if calls[3].options.MaxOutputBytes != paneHistoryLimit {
+		t.Errorf("capture MaxOutputBytes = %d, want %d", calls[3].options.MaxOutputBytes, paneHistoryLimit)
+	}
+}
+
 func TestResizeWindowValidatesBoundsAndTargetsWindow(t *testing.T) {
 	runner := newScriptedRunner(t,
 		successful(sessionRows(sessionRow("codex-test"))),

@@ -15,7 +15,7 @@
     "start": "./bin/mux-agent",
     "start:web": "vite preview --host 127.0.0.1 --port 3000",
     "start:server": "./bin/mux-agent",
-    "test": "npm run build:web && go -C backend test -race ./...",
+    "test": "node --test app/pane-history.test.ts && npm run build:web && go -C backend test -race ./...",
     "lint": "eslint app vite.config.ts"
   },
   "dependencies": {

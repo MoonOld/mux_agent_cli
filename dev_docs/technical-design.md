@@ -153,14 +153,14 @@ tmux display-message -p -t <pane-id> \
   '#{history_size}\t#{pane_height}\t#{pane_width}'
 ```
 
-`offset` 表示从实时底部向上移动的行数。服务将其限制在 `0..history_size`：
+`offset` 表示从实时底部向上移动的行数。兼容 snapshot 接口仍将其限制在 `0..history_size`：
 
 - `offset=0`：捕获当前可见 pane。
 - `offset>0`：通过 `capture-pane -S/-E` 捕获该历史位置的一屏。
 
-响应始终只包含一个 pane 高度的纯文本画面，不展开完整 scrollback，也不在前端创建与全部历史等高的 DOM。`history` 和 `scrollback` 旧查询参数仍可解析，但不会触发全量历史返回。
+`snapshot` 响应始终只包含一个 pane 高度的纯文本画面。首次选择 target 时，前端另行调用 `history` 接口，通过一次 `capture-pane -S/-E` 获取完整 scrollback 和当前屏幕；该 JSON 响应支持 gzip，tmux 输出上限为 8 MiB。
 
-前端在实时底部且页面可见时约每 500ms 请求一次，页面隐藏时约每 1,500ms 请求一次。历史位置不持续轮询；滚轮、触摸或翻页改变 offset 后再获取对应一屏。切换 target 或卸载页面时会取消未完成请求。
+浏览器把最近 8 个 pane 的完整历史按行保存在页面内存中，翻页和滚动只在本地切片，不再请求历史位置。实时 snapshot 在页面可见时约每 500ms 请求一次，页面隐藏时约每 1,500ms 请求一次，即使用户正在回看历史也会继续更新缓存。若 `history_size` 增加 `N` 行，只把旧实时屏顶部的 `N` 行转入历史，再整体替换实时屏；漏帧超过一屏、历史缩短或 pane resize 时重新获取完整历史。切换 target 或卸载页面时会取消未完成请求。
 
 ### 5.4 Prompt 与按键
 
@@ -198,6 +198,7 @@ tmux send-keys -t <pane-id> Enter
 | `GET` | `/api/tmux/sessions` | 获取 tmux session/pane 列表 |
 | `POST` | `/api/tmux/sessions` | 以 `new` 或 `resume` 模式创建受管 session |
 | `GET` | `/api/tmux/sessions/:target/snapshot?offset=<lines>` | 获取实时或历史位置的一屏 |
+| `GET` | `/api/tmux/sessions/:target/history` | gzip 获取完整 scrollback 和当前屏幕 |
 | `GET` | `/api/tmux/sessions/:target/markdown?path=<path>` | 读取安全范围内的 Markdown |
 | `POST` | `/api/tmux/sessions/:target/prompt` | 粘贴 prompt，可选择是否提交 |
 | `POST` | `/api/tmux/sessions/:target/keys` | 发送一个或多个白名单按键 |
@@ -238,9 +239,9 @@ JSON 错误统一返回稳定的 `error.code` 和面向用户的 `error.message`
 
 Go 迁移后的资源边界直接体现在服务实现中：
 
-1. 新建 pane 的 scrollback 默认限制为 10,000 行，而不是由应用复制一份全历史。
-2. snapshot 每次只传一屏，tmux capture 输出另有 2 MiB 上限。
-3. React 状态只保留当前快照；实时轮询在上一次请求结束后才安排下一次请求。
+1. 新建 pane 的 scrollback 默认限制为 10,000 行；浏览器按需缓存最近 8 个 pane 的历史，刷新页面后释放。
+2. snapshot 每次只传一屏且输出上限为 2 MiB；首次 history 响应使用 gzip，tmux capture 输出上限为 8 MiB。
+3. React 使用当前实时快照和浏览器内存历史生成本地视口；实时轮询在上一次请求结束后才安排下一次请求。
 4. session/pane 元数据默认缓存 750ms，减少高频重复子进程。
 5. 全局 tmux 子进程并发默认限制为 8。
 6. 同一 target 的 prompt、按键和删除操作串行执行，在途上限默认 64。

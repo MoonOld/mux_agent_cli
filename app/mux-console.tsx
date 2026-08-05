@@ -10,6 +10,14 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import {
+  createPaneHistoryCache,
+  mergePaneSnapshot,
+  snapshotFromPaneHistory,
+  type PaneHistoryCache,
+  type PaneHistoryResponse,
+  type PaneSnapshot as Snapshot,
+} from "./pane-history";
 import styles from "./mux-console.module.css";
 
 type Session = {
@@ -38,18 +46,6 @@ type DirectoryListing = {
   parent: string | null;
   roots: string[];
   directories: DirectoryEntry[];
-};
-
-type Snapshot = {
-  target: string;
-  content: string;
-  history: boolean;
-  scrollOffset: number;
-  historySize: number;
-  paneHeight: number;
-  paneWidth: number;
-  atBottom: boolean;
-  capturedAt: string;
 };
 
 type MarkdownReference = {
@@ -91,6 +87,7 @@ type TerminalMetrics = {
 const DEFAULT_TERMINAL_LINE_HEIGHT = 18;
 const TERMINAL_SCROLL_DEBOUNCE_MS = 90;
 const MIN_TERMINAL_HEIGHT = 280;
+const MAX_CACHED_PANES = 8;
 
 const CODEX_MODELS: ReadonlyArray<{
   value: CodexModel;
@@ -287,6 +284,9 @@ export default function MuxConsole() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedTarget, setSelectedTarget] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [paneHistories, setPaneHistories] = useState<
+    Map<string, PaneHistoryCache>
+  >(new Map());
   const [viewportPosition, setViewportPosition] =
     useState<ViewportPosition>({ target: null, offset: 0 });
   const [terminalMetrics, setTerminalMetrics] =
@@ -341,15 +341,25 @@ export default function MuxConsole() {
     startHeight: number;
   } | null>(null);
   const markdownRequestRef = useRef(0);
+  const paneHistoriesRef = useRef<Map<string, PaneHistoryCache>>(new Map());
 
   const selectedSession =
     sessions.find((session) => session.target === selectedTarget) ?? null;
-  const visibleSnapshot =
+  const liveSnapshot =
     snapshot?.target === selectedTarget ? snapshot : null;
   const scrollOffset =
     viewportPosition.target === selectedTarget
       ? viewportPosition.offset
       : 0;
+  const cachedPaneHistory = selectedTarget
+    ? paneHistories.get(selectedTarget) ?? null
+    : null;
+  const visibleSnapshot = useMemo(() => {
+    if (cachedPaneHistory && (!liveSnapshot || scrollOffset > 0)) {
+      return snapshotFromPaneHistory(cachedPaneHistory, scrollOffset);
+    }
+    return liveSnapshot;
+  }, [cachedPaneHistory, liveSnapshot, scrollOffset]);
   const terminalContent = useMemo(
     () => stripAnsi(visibleSnapshot?.content ?? ""),
     [visibleSnapshot?.content],
@@ -464,6 +474,21 @@ export default function MuxConsole() {
         { signal },
       );
       setSessions(result.sessions);
+      const availableTargets = new Set(
+        result.sessions.map((session) => session.target),
+      );
+      const retainedHistories = new Map(paneHistoriesRef.current);
+      let historiesChanged = false;
+      for (const target of retainedHistories.keys()) {
+        if (!availableTargets.has(target)) {
+          retainedHistories.delete(target);
+          historiesChanged = true;
+        }
+      }
+      if (historiesChanged) {
+        paneHistoriesRef.current = retainedHistories;
+        setPaneHistories(retainedHistories);
+      }
       setBackendState("online");
       setError((current) =>
         current === "无法连接本机控制服务" ? null : current,
@@ -542,35 +567,66 @@ export default function MuxConsole() {
     let timer: number | null = null;
     const controller = new AbortController();
     const target = selectedTarget;
-    const requestedOffset = scrollOffset;
 
     if (viewportPositionRef.current.target !== target) {
-      viewportPositionRef.current = {
-        target,
-        offset: requestedOffset,
-      };
+      const initialPosition = { target, offset: 0 };
+      viewportPositionRef.current = initialPosition;
+      setViewportPosition(initialPosition);
     }
+
+    const storeHistory = (history: PaneHistoryCache) => {
+      const next = new Map(paneHistoriesRef.current);
+      next.delete(target);
+      next.set(target, history);
+      while (next.size > MAX_CACHED_PANES) {
+        const oldestTarget = next.keys().next().value;
+        if (oldestTarget === undefined) break;
+        next.delete(oldestTarget);
+      }
+      paneHistoriesRef.current = next;
+      setPaneHistories(next);
+    };
+
+    const loadHistory = async () => {
+      const response = await requestJson<PaneHistoryResponse>(
+        `/api/tmux/sessions/${encodeURIComponent(target)}/history`,
+        { signal: controller.signal },
+      );
+      if (disposed) return null;
+      const history = createPaneHistoryCache(response);
+      storeHistory(history);
+      setSnapshot(snapshotFromPaneHistory(history, 0));
+      setBackendState("online");
+      return history;
+    };
 
     const poll = async () => {
       try {
         const nextSnapshot = await requestJson<Snapshot>(
           `/api/tmux/sessions/${encodeURIComponent(
             target,
-          )}/snapshot?offset=${requestedOffset}`,
+          )}/snapshot`,
           { signal: controller.signal },
         );
-        const currentPosition = viewportPositionRef.current;
-        if (
-          !disposed &&
-          currentPosition.target === target &&
-          currentPosition.offset === requestedOffset
-        ) {
-          setSnapshot(nextSnapshot);
-          setBackendState("online");
-
-          if (nextSnapshot.scrollOffset !== requestedOffset) {
-            requestViewport(target, nextSnapshot.scrollOffset);
+        if (!disposed) {
+          const currentHistory = paneHistoriesRef.current.get(target);
+          if (currentHistory) {
+            const merged = mergePaneSnapshot(
+              currentHistory,
+              nextSnapshot,
+            );
+            if (merged.needsReload) {
+              await loadHistory();
+            } else if (merged.cache !== currentHistory) {
+              storeHistory(merged.cache);
+              setSnapshot(nextSnapshot);
+            } else {
+              setSnapshot(nextSnapshot);
+            }
+          } else {
+            setSnapshot(nextSnapshot);
           }
+          setBackendState("online");
         }
       } catch (caught) {
         if (caught instanceof DOMException && caught.name === "AbortError") {
@@ -586,13 +642,7 @@ export default function MuxConsole() {
           }
         }
       } finally {
-        const currentPosition = viewportPositionRef.current;
-        if (
-          !disposed &&
-          requestedOffset === 0 &&
-          currentPosition.target === target &&
-          currentPosition.offset === 0
-        ) {
+        if (!disposed) {
           const visible = document.visibilityState === "visible";
           timer = window.setTimeout(
             poll,
@@ -602,13 +652,36 @@ export default function MuxConsole() {
       }
     };
 
-    void poll();
+    const start = async () => {
+      const cached = paneHistoriesRef.current.get(target);
+      if (cached) {
+        setSnapshot(snapshotFromPaneHistory(cached, 0));
+      } else {
+        try {
+          await loadHistory();
+        } catch (caught) {
+          if (caught instanceof DOMException && caught.name === "AbortError") {
+            return;
+          }
+          if (!disposed) {
+            setError(
+              caught instanceof Error
+                ? caught.message
+                : "无法读取 pane 历史",
+            );
+          }
+        }
+      }
+      if (!disposed) void poll();
+    };
+
+    void start();
     return () => {
       disposed = true;
       controller.abort();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [loadSessions, requestViewport, scrollOffset, selectedTarget]);
+  }, [loadSessions, selectedTarget]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -897,6 +970,10 @@ export default function MuxConsole() {
       setNotice("tmux session 已终止");
       setSelectedTarget(null);
       setSnapshot(null);
+      const nextHistories = new Map(paneHistoriesRef.current);
+      nextHistories.delete(selectedSession.target);
+      paneHistoriesRef.current = nextHistories;
+      setPaneHistories(nextHistories);
       viewportPositionRef.current = { target: null, offset: 0 };
       setViewportPosition({ target: null, offset: 0 });
       await loadSessions(true);
