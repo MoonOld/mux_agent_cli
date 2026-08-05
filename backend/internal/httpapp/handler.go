@@ -20,6 +20,7 @@ import (
 
 type Handler struct {
 	service         *mux.Service
+	allowedHosts    []string
 	allowedOrigins  []string
 	originsExplicit bool
 	bodyLimitBytes  int64
@@ -29,6 +30,7 @@ type Handler struct {
 
 type Options struct {
 	Service         *mux.Service
+	AllowedHosts    []string
 	AllowedOrigins  []string
 	OriginsExplicit bool
 	BodyLimitBytes  int64
@@ -38,7 +40,8 @@ type Options struct {
 
 func New(options Options) http.Handler {
 	return &Handler{
-		service: options.Service, allowedOrigins: append([]string(nil), options.AllowedOrigins...),
+		service: options.Service, allowedHosts: append([]string(nil), options.AllowedHosts...),
+		allowedOrigins:  append([]string(nil), options.AllowedOrigins...),
 		originsExplicit: options.OriginsExplicit, bodyLimitBytes: options.BodyLimitBytes,
 		static: options.Static, logger: options.Logger,
 	}
@@ -70,23 +73,47 @@ func localHostname(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-func loopbackHost(header string) bool {
+func requestHostname(header string) (string, bool) {
 	if header == "" || strings.ContainsAny(header, "/?#@") {
-		return false
+		return "", false
 	}
 	host := header
 	if parsedHost, port, err := net.SplitHostPort(header); err == nil {
 		parsedPort, portErr := strconv.Atoi(port)
 		if portErr != nil || parsedPort < 0 || parsedPort > 65535 {
-			return false
+			return "", false
 		}
 		host = parsedHost
 	} else if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") {
 		host = strings.Trim(header, "[]")
 	} else if strings.Contains(header, ":") {
+		return "", false
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if parsed := net.ParseIP(host); parsed != nil {
+		host = parsed.String()
+	}
+	return host, host != ""
+}
+
+func (h *Handler) allowedRequestHost(header string) bool {
+	host, ok := requestHostname(header)
+	if !ok {
 		return false
 	}
-	return localHostname(host)
+	if localHostname(host) {
+		return true
+	}
+	for _, configured := range h.allowedHosts {
+		configured = strings.ToLower(strings.Trim(configured, "[]"))
+		if parsed := net.ParseIP(configured); parsed != nil {
+			configured = parsed.String()
+		}
+		if host == configured {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultLoopbackOrigin(origin string) bool {
@@ -95,15 +122,45 @@ func defaultLoopbackOrigin(origin string) bool {
 		parsed.User == nil && (parsed.Path == "" || parsed.Path == "/") && parsed.RawQuery == "" && parsed.Fragment == ""
 }
 
+func sameOriginRequest(request *http.Request, origin string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	originHost := strings.ToLower(parsed.Hostname())
+	requestHost, ok := requestHostname(request.Host)
+	if !ok || originHost != requestHost {
+		return false
+	}
+	originPort := parsed.Port()
+	if originPort == "" {
+		if parsed.Scheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+	_, requestPort, err := net.SplitHostPort(request.Host)
+	if err != nil {
+		if request.TLS != nil {
+			requestPort = "443"
+		} else {
+			requestPort = "80"
+		}
+	}
+	return originPort == requestPort
+}
+
 func (h *Handler) applyCORS(request *http.Request, response http.ResponseWriter) bool {
 	origin := request.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
-	allowed := false
-	if !h.originsExplicit {
+	allowed := sameOriginRequest(request, origin)
+	if !allowed && !h.originsExplicit {
 		allowed = defaultLoopbackOrigin(origin)
-	} else {
+	} else if !allowed {
 		for _, configured := range h.allowedOrigins {
 			if origin == configured {
 				allowed = true
@@ -183,7 +240,7 @@ func decodeTarget(encoded string) (string, error) {
 
 func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("X-Content-Type-Options", "nosniff")
-	if !loopbackHost(request.Host) {
+	if !h.allowedRequestHost(request.Host) {
 		errorResponse(response, &mux.APIError{Status: 403, Code: "HOST_FORBIDDEN", Message: "Request host is not allowed"})
 		return
 	}
@@ -253,13 +310,24 @@ func (h *Handler) handleAPI(response http.ResponseWriter, request *http.Request)
 			return nil
 		case http.MethodPost:
 			var input struct {
-				Directory string `json:"directory"`
-				Mode      string `json:"mode"`
+				Directory       string `json:"directory"`
+				Mode            string `json:"mode"`
+				Model           string `json:"model"`
+				ReasoningEffort string `json:"reasoningEffort"`
+				Yolo            bool   `json:"yolo"`
+				Fast            bool   `json:"fast"`
 			}
 			if err := h.readJSON(response, request, &input); err != nil {
 				return err
 			}
-			created, err := h.service.CreateSession(ctx, input.Directory, input.Mode)
+			created, err := h.service.CreateSession(ctx, mux.CreateSessionOptions{
+				Directory:       input.Directory,
+				Mode:            input.Mode,
+				Model:           input.Model,
+				ReasoningEffort: input.ReasoningEffort,
+				Yolo:            input.Yolo,
+				Fast:            input.Fast,
+			})
 			if err != nil {
 				return err
 			}

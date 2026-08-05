@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -88,6 +89,7 @@ type queueEntry struct {
 type Service struct {
 	allowedRoots     []string
 	runner           command.Runner
+	tmuxCommand      string
 	promptLimitBytes int
 	historyLimit     int
 	homeDirectory    string
@@ -105,6 +107,7 @@ type Service struct {
 type Options struct {
 	AllowedRoots     []string
 	Runner           command.Runner
+	TmuxCommand      string
 	PromptLimitBytes int
 	HistoryLimit     int
 	HomeDirectory    string
@@ -118,6 +121,23 @@ func NewService(options Options) (*Service, error) {
 		return nil, errors.New("MuxService requires at least one allowed root")
 	}
 	runner := options.Runner
+	tmuxCommand := strings.TrimSpace(options.TmuxCommand)
+	if tmuxCommand == "" {
+		tmuxCommand = "tmux"
+		if runner == nil {
+			if resolved, err := exec.LookPath(tmuxCommand); err == nil {
+				tmuxCommand = resolved
+			} else {
+				for _, candidate := range []string{"/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"} {
+					info, statErr := os.Stat(candidate)
+					if statErr == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+						tmuxCommand = candidate
+						break
+					}
+				}
+			}
+		}
+	}
 	if runner == nil {
 		runner = command.ExecRunner{}
 	}
@@ -147,6 +167,7 @@ func NewService(options Options) (*Service, error) {
 	}
 	return &Service{
 		allowedRoots: append([]string(nil), options.AllowedRoots...), runner: runner,
+		tmuxCommand:      tmuxCommand,
 		promptLimitBytes: promptLimit, historyLimit: historyLimit,
 		homeDirectory: home, cacheTTL: cacheTTL,
 		commandSlots: make(chan struct{}, maxCommands), maxTargetQueue: maxTargetQueue,
@@ -253,19 +274,19 @@ func (s *Service) run(ctx context.Context, args []string, options command.Option
 		defer func() { <-s.commandSlots }()
 	case <-commandContext.Done():
 		if errors.Is(commandContext.Err(), context.DeadlineExceeded) {
-			return command.Result{}, &command.Error{Command: "tmux", Args: args, Code: "COMMAND_TIMEOUT", Cause: context.DeadlineExceeded}
+			return command.Result{}, &command.Error{Command: s.tmuxCommand, Args: args, Code: "COMMAND_TIMEOUT", Cause: context.DeadlineExceeded}
 		}
 		return command.Result{}, commandContext.Err()
 	}
 	if options.MaxOutputBytes == 0 {
 		options.MaxOutputBytes = 2 * 1024 * 1024
 	}
-	result, err := s.runner.Run(commandContext, "tmux", args, options)
+	result, err := s.runner.Run(commandContext, s.tmuxCommand, args, options)
 	if err != nil {
 		return result, err
 	}
 	if result.ExitCode != 0 {
-		return result, &command.Error{Command: "tmux", Args: args, ExitCode: result.ExitCode, Stdout: result.Stdout, Stderr: result.Stderr}
+		return result, &command.Error{Command: s.tmuxCommand, Args: args, ExitCode: result.ExitCode, Stdout: result.Stdout, Stderr: result.Stderr}
 	}
 	return result, nil
 }
@@ -443,13 +464,76 @@ func randomHex(bytes int) (string, error) {
 	return hex.EncodeToString(buffer), nil
 }
 
-func (s *Service) CreateSession(ctx context.Context, directory, mode string) (map[string]any, error) {
-	resolved, err := s.ResolveDirectory(directory)
+const (
+	DefaultCodexModel           = "gpt-5.6-sol"
+	DefaultCodexReasoningEffort = "ultra"
+)
+
+type CreateSessionOptions struct {
+	Directory       string
+	Mode            string
+	Model           string
+	ReasoningEffort string
+	Yolo            bool
+	Fast            bool
+}
+
+var codexModelEfforts = map[string]map[string]bool{
+	"gpt-5.6-sol": {
+		"low": true, "medium": true, "high": true, "xhigh": true, "max": true, "ultra": true,
+	},
+	"gpt-5.6-terra": {
+		"low": true, "medium": true, "high": true, "xhigh": true, "max": true, "ultra": true,
+	},
+	"gpt-5.6-luna": {
+		"low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+	},
+}
+
+func normalizeCodexLaunch(options CreateSessionOptions) (model, effort, commandName string, err error) {
+	if options.Mode == "resume" {
+		return "", "", "codex resume", nil
+	}
+
+	model = options.Model
+	if model == "" {
+		model = DefaultCodexModel
+	}
+	supportedEfforts, ok := codexModelEfforts[model]
+	if !ok {
+		return "", "", "", apiError(400, "INVALID_MODEL", "model is not supported")
+	}
+
+	effort = options.ReasoningEffort
+	if effort == "" {
+		effort = DefaultCodexReasoningEffort
+	}
+	if !supportedEfforts[effort] {
+		return "", "", "", apiError(400, "INVALID_REASONING_EFFORT", "reasoningEffort is not supported by the selected model")
+	}
+
+	parts := []string{"codex"}
+	if options.Yolo {
+		parts = append(parts, "--yolo")
+	}
+	parts = append(parts, "--model", model, "-c", "model_reasoning_effort="+effort)
+	if options.Fast {
+		parts = append(parts, "-c", "service_tier=fast")
+	}
+	return model, effort, strings.Join(parts, " "), nil
+}
+
+func (s *Service) CreateSession(ctx context.Context, options CreateSessionOptions) (map[string]any, error) {
+	resolved, err := s.ResolveDirectory(options.Directory)
 	if err != nil {
 		return nil, err
 	}
-	if mode != "new" && mode != "resume" {
+	if options.Mode != "new" && options.Mode != "resume" {
 		return nil, apiError(400, "INVALID_MODE", `mode must be either "new" or "resume"`)
+	}
+	model, effort, commandName, err := normalizeCodexLaunch(options)
+	if err != nil {
+		return nil, err
 	}
 	existing, err := s.ListSessions(ctx)
 	if err != nil {
@@ -473,10 +557,6 @@ func (s *Service) CreateSession(ctx context.Context, directory, mode string) (ma
 	}
 	if name == "" {
 		return nil, apiError(503, "SESSION_NAME_UNAVAILABLE", "Unable to allocate a tmux session name")
-	}
-	commandName := "codex"
-	if mode == "resume" {
-		commandName = "codex resume"
 	}
 	bootstrap := ""
 	createdSession := false
@@ -504,7 +584,14 @@ func (s *Service) CreateSession(ctx context.Context, directory, mode string) (ma
 		return nil, publicCommandFailure(err)
 	}
 	s.invalidateSessions()
-	return map[string]any{"target": name, "name": name, "directory": resolved, "mode": mode, "managed": true}, nil
+	result := map[string]any{"target": name, "name": name, "directory": resolved, "mode": options.Mode, "managed": true}
+	if options.Mode == "new" {
+		result["model"] = model
+		result["reasoningEffort"] = effort
+		result["yolo"] = options.Yolo
+		result["fast"] = options.Fast
+	}
+	return result, nil
 }
 
 func parseViewport(output string) (history, height, width int, err error) {

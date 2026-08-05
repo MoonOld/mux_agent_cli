@@ -76,6 +76,8 @@ type TerminalContentPart = {
 };
 
 type LaunchMode = "new" | "resume";
+type CodexModel = "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna";
+type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 type BackendState = "checking" | "online" | "offline";
 type ViewportPosition = {
   target: string | null;
@@ -89,6 +91,37 @@ type TerminalMetrics = {
 const DEFAULT_TERMINAL_LINE_HEIGHT = 18;
 const TERMINAL_SCROLL_DEBOUNCE_MS = 90;
 const MIN_TERMINAL_HEIGHT = 280;
+
+const CODEX_MODELS: ReadonlyArray<{
+  value: CodexModel;
+  label: string;
+  efforts: ReadonlyArray<ReasoningEffort>;
+}> = [
+  {
+    value: "gpt-5.6-sol",
+    label: "GPT-5.6 Sol",
+    efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+  },
+  {
+    value: "gpt-5.6-terra",
+    label: "GPT-5.6 Terra",
+    efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+  },
+  {
+    value: "gpt-5.6-luna",
+    label: "GPT-5.6 Luna",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+  },
+];
+
+const REASONING_LABELS: Record<ReasoningEffort, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+  ultra: "Ultra",
+};
 
 const API_BASE = (
   import.meta.env.VITE_MUX_API_URL ??
@@ -269,6 +302,12 @@ export default function MuxConsole() {
   const [directoryInput, setDirectoryInput] = useState("");
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
   const [launchMode, setLaunchMode] = useState<LaunchMode>("new");
+  const [launchModel, setLaunchModel] =
+    useState<CodexModel>("gpt-5.6-sol");
+  const [reasoningEffort, setReasoningEffort] =
+    useState<ReasoningEffort>("ultra");
+  const [yolo, setYolo] = useState(false);
+  const [fast, setFast] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [launching, setLaunching] = useState(false);
   const [sending, setSending] = useState(false);
@@ -761,7 +800,18 @@ export default function MuxConsole() {
         directory: string;
       }>("/api/tmux/sessions", {
         method: "POST",
-        body: JSON.stringify({ directory, mode: launchMode }),
+        body: JSON.stringify(
+          launchMode === "new"
+            ? {
+                directory,
+                mode: launchMode,
+                model: launchModel,
+                reasoningEffort,
+                yolo,
+                fast,
+              }
+            : { directory, mode: launchMode },
+        ),
       });
       await loadSessions(true);
       closeMarkdownPreview();
@@ -1154,6 +1204,93 @@ export default function MuxConsole() {
                 Resume
               </button>
             </div>
+
+            {launchMode === "new" && (
+              <div className={styles.launchOptions}>
+                <div className={styles.launchSelectGrid}>
+                  <label className={styles.optionField}>
+                    <span>模型</span>
+                    <select
+                      value={launchModel}
+                      onChange={(event) => {
+                        const model = event.target.value as CodexModel;
+                        const supported =
+                          CODEX_MODELS.find((option) => option.value === model)
+                            ?.efforts ?? [];
+                        setLaunchModel(model);
+                        if (!supported.includes(reasoningEffort)) {
+                          setReasoningEffort("max");
+                        }
+                      }}
+                    >
+                      {CODEX_MODELS.map((model) => (
+                        <option key={model.value} value={model.value}>
+                          {model.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className={styles.optionField}>
+                    <span>推理强度</span>
+                    <select
+                      value={reasoningEffort}
+                      onChange={(event) =>
+                        setReasoningEffort(
+                          event.target.value as ReasoningEffort,
+                        )
+                      }
+                    >
+                      {CODEX_MODELS.find(
+                        (model) => model.value === launchModel,
+                      )?.efforts.map((effort) => (
+                        <option key={effort} value={effort}>
+                          {REASONING_LABELS[effort]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className={styles.launchFlags}>
+                  <label
+                    className={`${styles.launchFlag} ${
+                      yolo ? styles.launchFlagActive : ""
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={yolo}
+                      onChange={(event) => setYolo(event.target.checked)}
+                    />
+                    <span className={styles.toggleTrack} aria-hidden="true">
+                      <i />
+                    </span>
+                    <span>
+                      <strong>YOLO</strong>
+                      <small>无审批与沙箱</small>
+                    </span>
+                  </label>
+                  <label
+                    className={`${styles.launchFlag} ${
+                      fast ? styles.launchFlagActive : ""
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={fast}
+                      onChange={(event) => setFast(event.target.checked)}
+                    />
+                    <span className={styles.toggleTrack} aria-hidden="true">
+                      <i />
+                    </span>
+                    <span>
+                      <strong>FAST</strong>
+                      <small>1.5× 速度</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
 
             <button
               className={styles.launchButton}

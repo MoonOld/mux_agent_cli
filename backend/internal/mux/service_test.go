@@ -186,6 +186,23 @@ func TestListSessionsMergesSessionAndPaneMetadata(t *testing.T) {
 	}
 }
 
+func TestServiceUsesConfiguredTmuxCommand(t *testing.T) {
+	runner := newScriptedRunner(t, failed(&command.Error{
+		Command: "tmux", ExitCode: 1, Stderr: "no server running",
+	}))
+	service := newTestService(t, runner, func(options *Options) {
+		options.TmuxCommand = "/custom/bin/tmux"
+	})
+
+	if _, err := service.ListSessions(context.Background()); err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	calls := runner.Calls()
+	if len(calls) != 1 || calls[0].name != "/custom/bin/tmux" {
+		t.Fatalf("tmux command calls = %#v", calls)
+	}
+}
+
 func TestListSessionsTreatsMissingTmuxServerAsEmpty(t *testing.T) {
 	missingServer := func(message string) error {
 		return &command.Error{Command: "tmux", Args: []string{"list-sessions"}, ExitCode: 1, Stderr: message}
@@ -241,7 +258,7 @@ func TestCreateResumeSessionUsesFixedArgvAndConfiguredHistory(t *testing.T) {
 		options.SessionCacheTTL = 0
 	})
 
-	created, err := service.CreateSession(context.Background(), root, "resume")
+	created, err := service.CreateSession(context.Background(), CreateSessionOptions{Directory: root, Mode: "resume"})
 	if err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
@@ -264,6 +281,102 @@ func TestCreateResumeSessionUsesFixedArgvAndConfiguredHistory(t *testing.T) {
 		if !reflect.DeepEqual(calls[index].args, want[index]) {
 			t.Errorf("call[%d] = %q, want %q", index, calls[index].args, want[index])
 		}
+	}
+}
+
+func TestCreateNewSessionBuildsSelectedCodexCommand(t *testing.T) {
+	tests := []struct {
+		name        string
+		options     CreateSessionOptions
+		wantCommand string
+		wantModel   string
+		wantEffort  string
+	}{
+		{
+			name:        "defaults",
+			options:     CreateSessionOptions{Mode: "new"},
+			wantCommand: "codex --model gpt-5.6-sol -c model_reasoning_effort=ultra",
+			wantModel:   "gpt-5.6-sol",
+			wantEffort:  "ultra",
+		},
+		{
+			name: "all options",
+			options: CreateSessionOptions{
+				Mode: "new", Model: "gpt-5.6-terra", ReasoningEffort: "high", Yolo: true, Fast: true,
+			},
+			wantCommand: "codex --yolo --model gpt-5.6-terra -c model_reasoning_effort=high -c service_tier=fast",
+			wantModel:   "gpt-5.6-terra",
+			wantEffort:  "high",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			missing := &command.Error{Command: "tmux", ExitCode: 1, Stderr: "no server running"}
+			runner := newScriptedRunner(t,
+				failed(missing),
+				successful("%41\n"),
+				successful(""),
+				successful("%42\n"),
+				successful(""),
+			)
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := newTestService(t, runner, func(options *Options) {
+				options.AllowedRoots = []string{root}
+				options.SessionCacheTTL = 0
+			})
+			test.options.Directory = root
+
+			created, err := service.CreateSession(context.Background(), test.options)
+			if err != nil {
+				t.Fatalf("CreateSession() error = %v", err)
+			}
+			name, _ := created["name"].(string)
+			if created["model"] != test.wantModel || created["reasoningEffort"] != test.wantEffort || created["yolo"] != test.options.Yolo || created["fast"] != test.options.Fast {
+				t.Errorf("created options = %#v", created)
+			}
+			calls := runner.Calls()
+			wantSplit := []string{"split-window", "-d", "-t", "%41", "-c", root, test.wantCommand}
+			if !regexp.MustCompile(`^codex-[0-9a-f]{8}$`).MatchString(name) || len(calls) != 5 || !reflect.DeepEqual(calls[3].args, wantSplit) {
+				t.Errorf("name/calls = %q %#v, want split %q", name, calls, wantSplit)
+			}
+		})
+	}
+}
+
+func TestCreateNewSessionRejectsUnsupportedModelOptions(t *testing.T) {
+	tests := []struct {
+		name     string
+		model    string
+		effort   string
+		wantCode string
+	}{
+		{name: "model", model: "custom-model", effort: "high", wantCode: "INVALID_MODEL"},
+		{name: "effort", model: "gpt-5.6-sol", effort: "extreme", wantCode: "INVALID_REASONING_EFFORT"},
+		{name: "luna ultra", model: "gpt-5.6-luna", effort: "ultra", wantCode: "INVALID_REASONING_EFFORT"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := newScriptedRunner(t)
+			service := newTestService(t, runner, func(options *Options) {
+				options.AllowedRoots = []string{root}
+			})
+			_, err = service.CreateSession(context.Background(), CreateSessionOptions{
+				Directory: root, Mode: "new", Model: test.model, ReasoningEffort: test.effort,
+			})
+			requireAPIError(t, err, 400, test.wantCode)
+			if len(runner.Calls()) != 0 {
+				t.Errorf("runner calls = %#v, want none", runner.Calls())
+			}
+		})
 	}
 }
 

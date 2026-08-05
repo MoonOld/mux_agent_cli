@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -170,9 +171,12 @@ func TestCORSAllowsConfiguredPreflightAndRejectsOtherOrigins(t *testing.T) {
 	}
 }
 
-func TestHostHeaderMustBeLoopback(t *testing.T) {
-	handler := New(Options{BodyLimitBytes: 1024})
-	accepted := []string{"localhost", "LOCALHOST:8787", "127.0.0.1", "127.0.0.1:1", "[::1]", "[::1]:65535"}
+func TestHostHeaderAllowsLoopbackAndConfiguredHosts(t *testing.T) {
+	handler := New(Options{BodyLimitBytes: 1024, AllowedHosts: []string{"100.126.87.86", "agent.example"}})
+	accepted := []string{
+		"localhost", "LOCALHOST:8787", "127.0.0.1", "127.0.0.1:1", "[::1]", "[::1]:65535",
+		"100.126.87.86", "100.126.87.86:8787", "AGENT.EXAMPLE:8787",
+	}
 	for _, host := range accepted {
 		t.Run("accept "+host, func(t *testing.T) {
 			response := performRequest(handler, http.MethodGet, "http://localhost/api/health", host, "", "", nil)
@@ -192,6 +196,23 @@ func TestHostHeaderMustBeLoopback(t *testing.T) {
 				t.Errorf("host %q response = %d %s", host, response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestConfiguredHostAllowsSameOriginRequests(t *testing.T) {
+	handler := New(Options{BodyLimitBytes: 1024, AllowedHosts: []string{"100.126.87.86"}})
+	origin := "http://100.126.87.86:8787"
+	accepted := performRequest(handler, http.MethodGet, origin+"/api/health", "100.126.87.86:8787", origin, "", nil)
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("same-origin status = %d, body = %s", accepted.Code, accepted.Body.String())
+	}
+	if accepted.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Errorf("same-origin Allow-Origin = %q", accepted.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	rejected := performRequest(handler, http.MethodGet, origin+"/api/health", "100.126.87.86:8787", "http://100.126.87.86:3000", "", nil)
+	if rejected.Code != http.StatusForbidden || responseErrorCode(t, rejected) != "ORIGIN_FORBIDDEN" {
+		t.Errorf("cross-port origin response = %d %s", rejected.Code, rejected.Body.String())
 	}
 }
 
@@ -230,6 +251,39 @@ func TestMutationRequiresOneBoundedJSONValue(t *testing.T) {
 				t.Errorf("response = %d %s, want %d %s", response.Code, response.Body.String(), test.status, test.code)
 			}
 		})
+	}
+}
+
+func TestCreateSessionForwardsCodexLaunchOptions(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := &command.Error{Command: "tmux", ExitCode: 1, Stderr: "no server running"}
+	runner := &handlerRunner{t: t, outcomes: []handlerRunnerOutcome{
+		{err: missing},
+		handlerSuccess("%41\n"),
+		handlerSuccess(""),
+		handlerSuccess("%42\n"),
+		handlerSuccess(""),
+	}}
+	service, err := mux.NewService(mux.Options{
+		AllowedRoots: []string{root}, Runner: runner, PromptLimitBytes: 64 * 1024,
+		HistoryLimit: 10_000, SessionCacheTTL: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(Options{Service: service, BodyLimitBytes: 2048})
+	body := strings.NewReader(`{"directory":` + strconv.Quote(root) + `,"mode":"new","model":"gpt-5.6-terra","reasoningEffort":"high","yolo":true,"fast":true}`)
+	response := performRequest(handler, http.MethodPost, "http://localhost/api/tmux/sessions", "localhost", "", "application/json", body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("response = %d %s", response.Code, response.Body.String())
+	}
+	calls := runner.Calls()
+	wantCommand := "codex --yolo --model gpt-5.6-terra -c model_reasoning_effort=high -c service_tier=fast"
+	if len(calls) != 5 || calls[3].args[len(calls[3].args)-1] != wantCommand {
+		t.Errorf("calls = %#v, want command %q", calls, wantCommand)
 	}
 }
 

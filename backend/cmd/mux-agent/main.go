@@ -36,7 +36,7 @@ func run() error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	handler := httpapp.New(httpapp.Options{
-		Service: service, AllowedOrigins: settings.AllowedOrigins,
+		Service: service, AllowedHosts: settings.AllowedHosts, AllowedOrigins: settings.AllowedOrigins,
 		OriginsExplicit: settings.OriginsExplicit, BodyLimitBytes: settings.BodyLimitBytes,
 		Static: webui.Handler(), Logger: logger,
 	})

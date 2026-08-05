@@ -130,18 +130,19 @@ tmux list-panes -a -F \
 
 ### 5.2 创建 Session
 
-创建请求只接受 `new` 和 `resume` 两种模式。后端先解析目录真实路径并确认它位于允许根目录内，再生成 `codex-<8 位十六进制随机值>` 名称。
+创建请求只接受 `new` 和 `resume` 两种模式。`new` 模式可传入 `model`、`reasoningEffort`、`yolo` 和 `fast`；省略时默认使用 `gpt-5.6-sol`、`ultra`、关闭 YOLO 和关闭 Fast。后端按模型白名单校验推理强度，随后解析目录真实路径并确认它位于允许根目录内，再生成 `codex-<8 位十六进制随机值>` 名称。
 
 为了让 `history-limit` 在 Codex pane 创建前生效，创建流程为：
 
 ```bash
 tmux new-session -d -P -F '#{pane_id}' -s <name> -c <directory>
 tmux set-option -w -t <name> history-limit 10000
-tmux split-window -d -t <bootstrap-pane> -c <directory> 'codex'
+tmux split-window -d -t <bootstrap-pane> -c <directory> \
+  'codex [--yolo] --model <model> -c model_reasoning_effort=<effort> [-c service_tier=fast]'
 tmux kill-pane -t <bootstrap-pane>
 ```
 
-恢复模式的固定启动命令为 `codex resume`。历史上限来自 `MUX_AGENT_TMUX_HISTORY_LIMIT`，默认 10,000 行。任一步失败时，服务会清理已经创建的临时 session。
+恢复模式忽略新会话选项，固定启动命令为 `codex resume`。历史上限来自 `MUX_AGENT_TMUX_HISTORY_LIMIT`，默认 10,000 行。任一步失败时，服务会清理已经创建的临时 session。
 
 ### 5.3 终端快照与 Scrollback
 
@@ -203,14 +204,18 @@ tmux send-keys -t <pane-id> Enter
 | `POST` | `/api/tmux/sessions/:target/resize` | 调整为 40–300 列、10–120 行 |
 | `DELETE` | `/api/tmux/sessions/:target` | 终止整个 tmux session |
 
-JSON 错误统一返回稳定的 `error.code` 和面向用户的 `error.message`。JSON 请求必须使用 `Content-Type: application/json`，并受请求体大小限制。
+JSON 错误统一返回稳定的 `error.code` 和面向用户的 `error.message`。JSON 请求必须使用 `Content-Type: application/json`，并受请求体大小限制。HTTP Host 默认仅允许 loopback；具体的 `MUX_AGENT_HOST` 会自动加入白名单，通配监听则通过 `MUX_AGENT_ALLOWED_HOSTS` 指定可访问主机。同源 Origin 自动允许，跨源访问必须显式配置 `MUX_AGENT_ALLOWED_ORIGINS`。
 
 创建示例：
 
 ```json
 {
   "directory": "/Users/example/repo",
-  "mode": "new"
+  "mode": "new",
+  "model": "gpt-5.6-sol",
+  "reasoningEffort": "ultra",
+  "yolo": false,
+  "fast": false
 }
 ```
 

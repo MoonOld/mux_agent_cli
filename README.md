@@ -74,6 +74,7 @@ Go 服务启动时读取当前工作目录中的 `.env`；已经存在的进程�
 | `MUX_AGENT_ALLOWED_ORIGINS` | 任意 loopback HTTP origin | 可选的本机浏览器 origin 白名单；生产同源模式通常无需设置 |
 | `MUX_AGENT_HOST` | `127.0.0.1` | Go 服务监听地址 |
 | `MUX_AGENT_PORT` | `8787` | Go 服务端口；生产时同时承载页面和 API |
+| `MUX_AGENT_ALLOWED_HOSTS` | 具体的 `MUX_AGENT_HOST` | 允许的 HTTP Host，多个值用逗号分隔；监听 `0.0.0.0` 或 `::` 时必须显式设置 |
 | `MUX_AGENT_WEB_PORT` | `3000` | 仅 Vite 开发服务器使用 |
 | `MUX_AGENT_API_URL` | Go 服务地址 | 仅用于覆盖 Vite 开发代理目标 |
 | `VITE_MUX_API_URL` | 空（同源） | 可选的浏览器 API 地址覆盖；生产通常保持为空 |
@@ -90,7 +91,7 @@ Go 服务启动时读取当前工作目录中的 `.env`；已经存在的进程�
 
 - 浏览允许根目录下的子目录。
 - 枚举当前 tmux sessions。
-- 在选定目录启动新的 Codex 或打开 `codex resume` 原生选择器。
+- 在选定目录启动新的 Codex，可选择 GPT-5.6 模型、推理强度、YOLO 和 Fast；默认使用 `gpt-5.6-sol` + `ultra`，YOLO/Fast 默认关闭。Resume 模式打开 `codex resume` 原生选择器。
 - 在固定大小的终端窗口中查看实时画面和 tmux scrollback。
 - 拖动终端底部调整窗口高度，并将新的行列数同步给 tmux。
 - 点击终端中的 `.md` / `.markdown` 路径进行安全预览。
@@ -100,7 +101,7 @@ Go 服务启动时读取当前工作目录中的 `.env`；已经存在的进程�
 
 ## 资源与安全边界
 
-- API 默认只监听 loopback，并校验请求 Host 和 Origin。
+- API 默认只监听 loopback，并校验请求 Host 和 Origin。将 `MUX_AGENT_HOST` 设置为具体 IP/主机名时会自动允许该 Host 和同源 Origin；通配监听需配置 `MUX_AGENT_ALLOWED_HOSTS`。
 - 目录和 Markdown 路径经过真实路径、允许根目录和符号链接边界校验。
 - tmux target 必须来自当前 session 列表；需要操作 pane 的接口要求目标恰好有一个 pane。
 - 外部命令使用固定程序和参数数组，不经过 shell；prompt 通过 stdin 写入随机命名的 tmux buffer。

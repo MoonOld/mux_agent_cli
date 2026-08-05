@@ -26,6 +26,7 @@ const (
 type Config struct {
 	Host             string
 	Port             int
+	AllowedHosts     []string
 	AllowedRoots     []string
 	AllowedOrigins   []string
 	OriginsExplicit  bool
@@ -98,6 +99,50 @@ func isLoopbackHostname(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
+func normalizeHostname(host string) (string, error) {
+	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if host == "" || strings.ContainsAny(host, " /?#@\t\r\n") {
+		return "", fmt.Errorf("invalid hostname: %s", host)
+	}
+	if parsed := net.ParseIP(host); parsed != nil {
+		return parsed.String(), nil
+	}
+	if strings.Contains(host, ":") {
+		return "", fmt.Errorf("invalid hostname: %s", host)
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", fmt.Errorf("invalid hostname: %s", host)
+		}
+		for _, character := range label {
+			if (character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '-' {
+				return "", fmt.Errorf("invalid hostname: %s", host)
+			}
+		}
+	}
+	return host, nil
+}
+
+func parseAllowedHosts(listenHost string) ([]string, error) {
+	items := splitList(os.Getenv("MUX_AGENT_ALLOWED_HOSTS"))
+	if listenHost != "0.0.0.0" && listenHost != "::" && listenHost != "" {
+		items = append(items, listenHost)
+	}
+	result := make([]string, 0, len(items))
+	seen := make(map[string]bool)
+	for _, item := range items {
+		host, err := normalizeHostname(item)
+		if err != nil {
+			return nil, fmt.Errorf("MUX_AGENT_ALLOWED_HOSTS: %w", err)
+		}
+		if !seen[host] {
+			seen[host] = true
+			result = append(result, host)
+		}
+	}
+	return result, nil
+}
+
 func parseOrigins() ([]string, bool, error) {
 	raw, explicit := os.LookupEnv("MUX_AGENT_ALLOWED_ORIGINS")
 	if !explicit {
@@ -111,9 +156,9 @@ func parseOrigins() ([]string, bool, error) {
 		}
 		parsed, err := url.Parse(candidate)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
-			!isLoopbackHostname(parsed.Hostname()) || parsed.User != nil ||
+			parsed.Hostname() == "" || parsed.User != nil ||
 			(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return nil, true, fmt.Errorf("frontend origin must be a local HTTP(S) origin: %s", candidate)
+			return nil, true, fmt.Errorf("frontend origin must be an HTTP(S) origin without a path: %s", candidate)
 		}
 		scheme := strings.ToLower(parsed.Scheme)
 		hostname := strings.ToLower(parsed.Hostname())
@@ -215,8 +260,12 @@ func Load() (Config, error) {
 	if host == "" {
 		host = DefaultHost
 	}
+	allowedHosts, err := parseAllowedHosts(host)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		Host: host, Port: port, AllowedRoots: roots,
+		Host: host, Port: port, AllowedHosts: allowedHosts, AllowedRoots: roots,
 		AllowedOrigins: origins, OriginsExplicit: originsExplicit,
 		BodyLimitBytes: int64(bodyLimit), PromptLimitBytes: promptLimit,
 		HistoryLimit: historyLimit, SessionCacheTTL: time.Duration(cacheMS) * time.Millisecond,
