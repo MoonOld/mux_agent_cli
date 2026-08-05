@@ -797,11 +797,12 @@
 }
 
 .terminalScreen {
-  display: block;
+  display: flex;
   box-sizing: border-box;
   width: max-content;
   min-width: 100%;
   min-height: 0;
+  flex-direction: column;
   margin: 0;
   padding: 19px 21px 28px;
   overflow: hidden;
@@ -812,6 +813,19 @@
   tab-size: 4;
   text-shadow: 0 0 10px rgba(201, 212, 204, 0.025);
   white-space: pre;
+}
+
+.terminalScreenLive {
+  justify-content: flex-end;
+}
+
+.terminalScreenContent {
+  display: block;
+  min-width: max-content;
+  flex: 0 0 auto;
+  color: inherit;
+  font: inherit;
+  white-space: inherit;
 }
 
 .terminalResizeHandle {

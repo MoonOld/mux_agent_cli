@@ -1387,7 +1387,11 @@ export default function MuxConsole() {
                 >
                   {visibleSnapshot ? (
                     <pre
-                      className={styles.terminalScreen}
+                      className={`${styles.terminalScreen} ${
+                        scrollOffset === 0
+                          ? styles.terminalScreenLive
+                          : ""
+                      }`}
                       style={
                         terminalMetrics.height > 0
                           ? {
@@ -1396,31 +1400,33 @@ export default function MuxConsole() {
                           : undefined
                       }
                     >
-                      {terminalContent
-                        ? terminalContentParts.map((part) =>
-                            part.reference ? (
-                              <button
-                                className={styles.markdownPathLink}
-                                type="button"
-                                key={part.key}
-                                title={`预览 ${part.reference.path}${
-                                  part.reference.line
-                                    ? `（第 ${part.reference.line} 行）`
-                                    : ""
-                                }`}
-                                onClick={() =>
-                                  void openMarkdownPreview(
-                                    part.reference!,
-                                  )
-                                }
-                              >
-                                {part.text}
-                              </button>
-                            ) : (
-                              part.text
-                            ),
-                          )
-                        : " "}
+                      <span className={styles.terminalScreenContent}>
+                        {terminalContent
+                          ? terminalContentParts.map((part) =>
+                              part.reference ? (
+                                <button
+                                  className={styles.markdownPathLink}
+                                  type="button"
+                                  key={part.key}
+                                  title={`预览 ${part.reference.path}${
+                                    part.reference.line
+                                      ? `（第 ${part.reference.line} 行）`
+                                      : ""
+                                  }`}
+                                  onClick={() =>
+                                    void openMarkdownPreview(
+                                      part.reference!,
+                                    )
+                                  }
+                                >
+                                  {part.text}
+                                </button>
+                              ) : (
+                                part.text
+                              ),
+                            )
+                          : " "}
+                      </span>
                     </pre>
                   ) : (
                     <div className={styles.terminalLoading}>
